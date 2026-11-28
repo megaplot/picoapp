@@ -1,0 +1,5 @@
+/venv/
+/frontend/node_modules/
+/frontend/dist/
+/tauri_app/target/
+/tauri_app/gen/

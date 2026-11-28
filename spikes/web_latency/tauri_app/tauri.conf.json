@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "webspike",
+  "version": "0.1.0",
+  "identifier": "dev.picoapp.webspike",
+  "build": {
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      { "label": "main", "title": "Web latency spike", "width": 1400, "height": 900 }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": false }
+}

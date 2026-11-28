@@ -1,0 +1,8 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #16181d;
+  color: #e6e8eb;
+}
+body { margin: 0; }
+button, select { font: inherit; }
