@@ -1,0 +1,37 @@
+[package]
+name = "webspike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone: not part of picoapp's crate.
+[workspace]
+
+[lib]
+name = "webspike"
+crate-type = ["cdylib", "rlib"]
+
+# Topology B: the binary Python spawns.
+[[bin]]
+name = "webspike-sidecar"
+path = "src/main.rs"
+
+[features]
+# Topology A: the cdylib is a Python extension module (`_webspike`), built by maturin.
+python = ["dep:pyo3"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+anyhow = "1.0.104"
+axum = { version = "0.8.9", features = ["ws"] }
+memmap2 = "0.9.12"
+pyo3 = { version = "0.29.2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13.0", features = ["custom-protocol"] }
+tokio = { version = "1.54.1", features = ["net", "rt-multi-thread", "macros"] }
+
+[profile.release]
+debug = false
