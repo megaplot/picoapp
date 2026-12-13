@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Generic, TypeVar, cast
 
 from . import _tracking
@@ -237,6 +237,30 @@ class Radio(Input[T]):
         if not isinstance(raw, int):
             raise TypeError(f"Radio value must be an index, got {raw!r}")
         return self._values[raw]
+
+
+class Button(InputBase):
+    """A button running `on_click` when clicked.
+
+    The handler may do side effects and write input values (e.g.
+    `offset.value -= 5`). With `merge_clicks=True`, clicks that queue up while
+    picoapp is busy run the handler only once, for idempotent handlers.
+    """
+
+    def __init__(
+        self, name: str, on_click: Callable[[], None], merge_clicks: bool = False
+    ) -> None:
+        super().__init__()
+        self._name = name
+        self._on_click = on_click
+        self._merge_clicks = merge_clicks
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def _write_ui_value(self, raw: object) -> None:
+        raise TypeError(f"Button {self._name!r} has no value, got {raw!r}")
 
 
 def _clamped(name: str, value: T, min: T, max: T, clamp: bool) -> T:
