@@ -47,6 +47,17 @@ def check_values() -> None:
     print(radio_value, float_value, int_value, bool_value, data, first)
 
 
+def check_writes() -> None:
+    slider.value -= 0.1
+    int_slider.value += 1
+    checkbox.value = True
+    radio.value = "b"
+    slider.set(0.3, clamp=False)
+    int_slider.set(1, clamp=False)
+    checkbox.set(False)
+    radio.set("a")
+
+
 def check_heterogeneous_children() -> None:
     pa.Row(
         slider,
@@ -96,3 +107,7 @@ def check_negative_cases() -> None:
     bad_dict = {"plot": plot_node, "data": dataset}
     pa.Row(*bad_dict.values())  # type: ignore[arg-type]
     pa.run(lambda: 42)  # type: ignore[arg-type, return-value]
+
+    int_slider.value = 0.5  # type: ignore[assignment]
+    checkbox.set(True, clamp=False)  # type: ignore[call-arg]
+    radio.value = 1  # type: ignore[assignment]
