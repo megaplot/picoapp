@@ -263,7 +263,9 @@ impl AppView {
     /// value. An input that stays visible keeps its widget: while the user
     /// drags, the widget, not the spec, is the source of truth.
     fn add_widget(&mut self, id: InputId, spec: InputSpec, cx: &mut Context<Self>) {
-        self.values.insert(id, spec.value());
+        if let Some(value) = spec.value() {
+            self.values.insert(id, value);
+        }
         let widget = match spec {
             InputSpec::Slider(s) => {
                 let state = cx.new(|_| make_slider_state(&s));
@@ -301,6 +303,8 @@ impl AppView {
                 selected: s.index,
                 spec: s,
             },
+            // Rendered in a later change.
+            InputSpec::Button(_) => return,
         };
         self.widgets.insert(id, widget);
     }

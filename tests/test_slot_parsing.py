@@ -22,6 +22,13 @@ def test_parse_checkbox() -> None:
     assert _parse_slot_content(checkbox) == f"Checkbox#{checkbox._id}(c=true)"
 
 
+def test_parse_button() -> None:
+    button = pa.Button("Save", on_click=lambda: None, merge_clicks=True)
+    assert (
+        _parse_slot_content(button) == f"Button#{button._id}(Save, merge_clicks=true)"
+    )
+
+
 def test_parse_radio() -> None:
     radio = pa.Radio("r", values=["foo", "bar", "baz"], init="bar")
     assert _parse_slot_content(radio) == f"Radio#{radio._id}(r=1)"

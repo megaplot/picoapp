@@ -93,6 +93,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ViewTree {
             || type_name == "IntSlider"
             || type_name == "Checkbox"
             || type_name == "Radio"
+            || type_name == "Button"
         {
             Ok(Tree::Input {
                 id: InputId(obj.getattr("_id")?.extract()?),
@@ -158,6 +159,10 @@ impl ViewTree {
                 InputSpec::IntSlider(s) => format!("IntSlider#{}({}={})", id.0, s.name, s.value),
                 InputSpec::Checkbox(s) => format!("Checkbox#{}({}={})", id.0, s.name, s.value),
                 InputSpec::Radio(s) => format!("Radio#{}({}={})", id.0, s.name, s.index),
+                InputSpec::Button(s) => format!(
+                    "Button#{}({}, merge_clicks={})",
+                    id.0, s.name, s.merge_clicks
+                ),
             },
             Tree::Output(Output::Plot(_)) => "Plot".to_string(),
             Tree::Output(Output::MatrixPlot(_)) => "MatrixPlot".to_string(),
