@@ -25,7 +25,7 @@ use crate::ui::line_plot::LinePlot;
 use crate::ui::matrix_plot::MatrixPlotView;
 use crate::ui::style::{CONTROL_GAP, GUTTER, SIDEBAR_WIDTH, card, error_card, muted_text};
 use crate::view_tree::{InputId, NodeId, SlotContent, SlotResult, Tree, visible};
-use crate::worker::{InputChange, WorkerHandle, WorkerMessage};
+use crate::worker::{InputChange, UiEvent, WorkerHandle, WorkerMessage};
 
 /// A slot is dimmed only if it stays stale this long, so fast updates don't
 /// flicker.
@@ -186,6 +186,17 @@ impl AppView {
             WorkerMessage::Stale(nodes) => self.set_stale(&nodes, cx),
             WorkerMessage::Result(result) => self.apply_result(result, cx),
             WorkerMessage::EngineError(message) => self.engine_error = Some(message),
+            // Shown in a later change.
+            WorkerMessage::HandlerRunning(button) => {
+                let _ = button;
+            }
+            WorkerMessage::HandlerDone {
+                button,
+                error,
+                written,
+            } => {
+                let _ = (button, error, written);
+            }
         }
         cx.notify();
     }
@@ -330,7 +341,8 @@ impl AppView {
         // Re-running nodes for an unchanged value is pure waste.
         if self.values.get(&id) != Some(&value) {
             self.values.insert(id, value);
-            self.worker.send(InputChange { input: id, value });
+            self.worker
+                .send(UiEvent::Change(InputChange { input: id, value }));
         }
         cx.notify();
     }
