@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import weakref
 from collections.abc import Callable, Sequence
 from typing import Generic, TypeVar, cast
@@ -117,6 +118,9 @@ class Slider(Input[float]):
             raise TypeError(
                 f"Slider {self._name!r} value must be a number, got {value!r}"
             )
+        if math.isnan(value):
+            # NaN compares false to everything and would clamp to `max`.
+            raise ValueError(f"Slider {self._name!r} value must not be nan")
         self._write(float(_clamped(self._name, value, self._min, self._max, clamp)))
 
     def _decode(self, raw: object) -> float:

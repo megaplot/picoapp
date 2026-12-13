@@ -132,6 +132,12 @@ pub struct AppView {
     // The value each visible input's widget last reported, so an event that
     // doesn't change the value isn't sent to the worker.
     values: HashMap<InputId, InputValue>,
+    // Sequence numbers of the events sent to the worker: the last one per
+    // changed input, and the next one to assign. A handler's write to an
+    // input the user changed after the click is outdated (the worker applied
+    // the user's change after the handler) and must not be shown.
+    last_change_seq: HashMap<InputId, u64>,
+    next_seq: u64,
     // Slider values written by a button handler, applied on the next
     // `render()` call (`SliderState::set_value` needs a `&mut Window`).
     pending_slider_writes: Vec<(InputId, f32)>,
@@ -186,6 +192,8 @@ impl AppView {
             slots: HashMap::new(),
             widgets: HashMap::new(),
             values: HashMap::new(),
+            last_change_seq: HashMap::new(),
+            next_seq: 0,
             pending_slider_writes: Vec::new(),
             pending_image_drops: Vec::new(),
             engine_error: None,
@@ -201,9 +209,10 @@ impl AppView {
             WorkerMessage::HandlerRunning(button) => self.set_handler_running(button, cx),
             WorkerMessage::HandlerDone {
                 button,
+                seq,
                 error,
                 written,
-            } => self.apply_handler_done(button, error, written),
+            } => self.apply_handler_done(button, seq, error, written),
         }
         cx.notify();
     }
@@ -243,6 +252,7 @@ impl AppView {
     fn apply_handler_done(
         &mut self,
         button: InputId,
+        seq: u64,
         error: Option<String>,
         written: Vec<(InputId, InputValue)>,
     ) {
@@ -255,7 +265,7 @@ impl AppView {
             *busy_since = None;
             *shown_error = error;
         }
-        for (id, value) in written {
+        for (id, value) in unchanged_since_click(written, seq, &self.last_change_seq) {
             let Some(widget) = self.widgets.get_mut(&id) else {
                 continue;
             };
@@ -392,6 +402,10 @@ impl AppView {
         // Re-running nodes for an unchanged value is pure waste.
         if self.values.get(&id) != Some(&value) {
             self.values.insert(id, value);
+            // The user's value replaces a handler's write not yet shown.
+            self.pending_slider_writes.retain(|(input, _)| *input != id);
+            let seq = self.take_seq();
+            self.last_change_seq.insert(id, seq);
             self.worker
                 .send(UiEvent::Change(InputChange { input: id, value }));
         }
@@ -399,7 +413,13 @@ impl AppView {
     }
 
     fn on_button_clicked(&mut self, button: InputId, merge: bool) {
-        self.worker.send(UiEvent::Click { button, merge });
+        let seq = self.take_seq();
+        self.worker.send(UiEvent::Click { button, merge, seq });
+    }
+
+    fn take_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
     }
 
     fn render_slot(
@@ -606,6 +626,19 @@ impl Render for AppView {
     }
 }
 
+/// The `written` values of a handler run for click `click_seq`, without those
+/// of inputs the user changed after the click.
+fn unchanged_since_click(
+    written: Vec<(InputId, InputValue)>,
+    click_seq: u64,
+    last_change_seq: &HashMap<InputId, u64>,
+) -> Vec<(InputId, InputValue)> {
+    written
+        .into_iter()
+        .filter(|(id, _)| last_change_seq.get(id).is_none_or(|seq| *seq < click_seq))
+        .collect()
+}
+
 /// Redraws once `BUSY_DELAY` has passed, so a busy indicator appears even if
 /// nothing else triggers a redraw.
 fn notify_after_busy_delay(cx: &mut Context<AppView>) {
@@ -718,5 +751,23 @@ mod tests {
         let mut map = HashMap::from([(1, "a")]);
         assert!(prune(&mut map, &HashSet::from([1, 2])).is_empty());
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn handler_writes_skip_inputs_the_user_changed_after_the_click() {
+        let written = vec![
+            (InputId(1), InputValue::F64(-5.0)),
+            (InputId(2), InputValue::Bool(true)),
+            (InputId(3), InputValue::Index(2)),
+        ];
+        // Input 1 was changed before the click (seq 4), input 2 after it.
+        let last_change_seq = HashMap::from([(InputId(1), 4), (InputId(2), 6)]);
+        assert_eq!(
+            unchanged_since_click(written, 5, &last_change_seq),
+            vec![
+                (InputId(1), InputValue::F64(-5.0)),
+                (InputId(3), InputValue::Index(2)),
+            ]
+        );
     }
 }

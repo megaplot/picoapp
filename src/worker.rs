@@ -20,10 +20,12 @@ pub struct InputChange {
 pub enum UiEvent {
     Change(InputChange),
     /// A button click. `merge` is the button's `merge_clicks`: its clicks
-    /// queued in one batch run the handler once.
+    /// queued in one batch run the handler once. `seq` is the UI's sequence
+    /// number of the click, echoed in `HandlerDone`.
     Click {
         button: InputId,
         merge: bool,
+        seq: u64,
     },
 }
 
@@ -39,10 +41,12 @@ pub enum WorkerMessage {
     EngineError(String),
     /// A button's handler starts running.
     HandlerRunning(InputId),
-    /// A button's handler finished. `error` is its formatted exception;
-    /// `written` are the values it wrote, for the UI's widgets.
+    /// A button's handler finished. `seq` is the click's (see
+    /// `UiEvent::Click`), `error` its formatted exception; `written` are the
+    /// values it wrote, for the UI's widgets.
     HandlerDone {
         button: InputId,
+        seq: u64,
         error: Option<String>,
         written: Vec<(InputId, InputValue)>,
     },
@@ -140,7 +144,7 @@ fn run_round(
                         Err(message) => WorkerMessage::EngineError(message),
                     }
                 }
-                Segment::Click(button) => {
+                Segment::Click { button, seq } => {
                     if to_ui
                         .unbounded_send(WorkerMessage::HandlerRunning(button))
                         .is_err()
@@ -150,6 +154,7 @@ fn run_round(
                     match Python::attach(|py| click(engine.bind(py), button)) {
                         Ok((error, written)) => WorkerMessage::HandlerDone {
                             button,
+                            seq,
                             error,
                             written,
                         },
@@ -282,7 +287,7 @@ fn drain_pending(
 #[derive(Debug, Clone, PartialEq)]
 enum Segment {
     Changes(Vec<InputChange>),
-    Click(InputId),
+    Click { button: InputId, seq: u64 },
 }
 
 /// Splits a batch of events into segments, keeping their order, so a handler
@@ -302,6 +307,7 @@ fn segments(events: Vec<UiEvent>) -> Vec<Segment> {
             UiEvent::Click {
                 button,
                 merge: true,
+                ..
             } => !superseded(*index, *button),
             _ => true,
         })
@@ -313,11 +319,11 @@ fn segments(events: Vec<UiEvent>) -> Vec<Segment> {
     for event in kept {
         match event {
             UiEvent::Change(change) => changes.push(change),
-            UiEvent::Click { button, .. } => {
+            UiEvent::Click { button, seq, .. } => {
                 if !changes.is_empty() {
                     segments.push(Segment::Changes(coalesce(std::mem::take(&mut changes))));
                 }
-                segments.push(Segment::Click(button));
+                segments.push(Segment::Click { button, seq });
             }
         }
     }
@@ -358,10 +364,18 @@ mod tests {
         UiEvent::Change(change(input, value))
     }
 
-    fn ev_click(button: u64, merge: bool) -> UiEvent {
+    fn ev_click(button: u64, merge: bool, seq: u64) -> UiEvent {
         UiEvent::Click {
             button: InputId(button),
             merge,
+            seq,
+        }
+    }
+
+    fn seg_click(button: u64, seq: u64) -> Segment {
+        Segment::Click {
+            button: InputId(button),
+            seq,
         }
     }
 
@@ -410,12 +424,12 @@ mod tests {
 
     #[test]
     fn segments_keep_changes_before_a_click() {
-        let events = vec![ev_change(1, 1.0), ev_click(9, false), ev_change(1, 2.0)];
+        let events = vec![ev_change(1, 1.0), ev_click(9, false, 1), ev_change(1, 2.0)];
         assert_eq!(
             segments(events),
             vec![
                 Segment::Changes(vec![change(1, 1.0)]),
-                Segment::Click(InputId(9)),
+                seg_click(9, 1),
                 Segment::Changes(vec![change(1, 2.0)]),
             ]
         );
@@ -432,24 +446,31 @@ mod tests {
 
     #[test]
     fn segments_keep_every_click_of_a_non_merging_button() {
-        let events = vec![ev_click(9, false), ev_click(9, false), ev_click(9, false)];
-        assert_eq!(segments(events), vec![Segment::Click(InputId(9)); 3]);
+        let events = vec![
+            ev_click(9, false, 1),
+            ev_click(9, false, 2),
+            ev_click(9, false, 3),
+        ];
+        assert_eq!(
+            segments(events),
+            vec![seg_click(9, 1), seg_click(9, 2), seg_click(9, 3)]
+        );
     }
 
     #[test]
     fn segments_keep_only_the_last_click_of_a_merging_button() {
         let events = vec![
-            ev_click(9, true),
+            ev_click(9, true, 1),
             ev_change(1, 1.0),
-            ev_click(8, true),
-            ev_click(9, true),
+            ev_click(8, true, 2),
+            ev_click(9, true, 3),
         ];
         assert_eq!(
             segments(events),
             vec![
                 Segment::Changes(vec![change(1, 1.0)]),
-                Segment::Click(InputId(8)),
-                Segment::Click(InputId(9)),
+                seg_click(8, 2),
+                seg_click(9, 3),
             ]
         );
     }
@@ -481,8 +502,8 @@ engine = Engine()
         let worker = spawn(engine, to_ui);
         assert_eq!(receive(&mut from_worker, 1), vec!["Stale([])"]);
 
-        worker.send(ev_click(9, false));
-        worker.send(ev_click(9, false));
+        worker.send(ev_click(9, false, 1));
+        worker.send(ev_click(9, false, 2));
         // Both clicks run, whether they arrive in one batch or two; each
         // round ends with its (empty) stale set.
         let mut messages = Vec::new();
@@ -498,9 +519,9 @@ engine = Engine()
             messages,
             vec![
                 "HandlerRunning(InputId(9))",
-                "HandlerDone { button: InputId(9), error: None, written: [(InputId(5), F64(-5.0))] }",
+                "HandlerDone { button: InputId(9), seq: 1, error: None, written: [(InputId(5), F64(-5.0))] }",
                 "HandlerRunning(InputId(9))",
-                "HandlerDone { button: InputId(9), error: Some(\"boom\"), written: [(InputId(5), F64(-5.0))] }",
+                "HandlerDone { button: InputId(9), seq: 2, error: Some(\"boom\"), written: [(InputId(5), F64(-5.0))] }",
             ]
         );
     }
@@ -521,7 +542,7 @@ engine = Engine()
         let worker = spawn(engine, to_ui);
         assert_eq!(receive(&mut from_worker, 1), vec!["Stale([])"]);
 
-        worker.send(ev_click(9, false));
+        worker.send(ev_click(9, false, 1));
         let messages = receive(&mut from_worker, 2);
         drop(worker);
         assert_eq!(messages[0], "HandlerRunning(InputId(9))");

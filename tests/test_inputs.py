@@ -134,3 +134,10 @@ def test_radio_set_handles_values_without_a_boolean_comparison() -> None:
     # An equal copy has no bool comparison: only identity selects it.
     with pytest.raises(ValueError):
         r.set(np.zeros(3))
+
+
+def test_slider_set_rejects_nan() -> None:
+    s = pa.Slider("s", 0.0, 0.5, 1.0)
+    with pytest.raises(ValueError, match="nan"):
+        s.value = float("nan")
+    assert s.value == 0.5
