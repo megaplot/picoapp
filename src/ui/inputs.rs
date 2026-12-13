@@ -1,10 +1,16 @@
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::slider::{Slider, SliderScale, SliderState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::{App, ElementId, Entity, IntoElement, ParentElement, Styled, Window, div};
+use gpui_kit::gpui::prelude::FluentBuilder;
+use gpui_kit::{
+    App, ClickEvent, ElementId, Entity, IntoElement, ParentElement, Styled, Window, div,
+};
 
-use crate::inputs::{CheckboxSpec, RadioSpec, SliderSpec};
+use crate::inputs::{ButtonSpec, CheckboxSpec, RadioSpec, SliderSpec};
 use crate::ui::style::{CONTROL_GAP, muted_text};
 
 pub fn make_slider_state(spec: &SliderSpec<f64>) -> SliderState {
@@ -106,6 +112,28 @@ pub fn render_radio(
         .children(spec.value_names.iter().cloned())
         .selected_index(selected)
         .on_change(on_change)
+}
+
+/// The button, with a small spinner beside it while its handler runs.
+/// gpui-kit's own `loading` state would make the button ignore clicks, but
+/// clicks while busy must queue.
+pub fn render_button(
+    id: impl Into<ElementId>,
+    spec: &ButtonSpec,
+    busy: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    h_flex()
+        .gap(CONTROL_GAP)
+        .child(
+            div().flex_1().child(
+                Button::new(id)
+                    .label(spec.name.clone())
+                    .w_full()
+                    .on_click(on_click),
+            ),
+        )
+        .when(busy, |el| el.child(Spinner::new().small()))
 }
 
 #[cfg(test)]

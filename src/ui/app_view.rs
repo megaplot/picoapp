@@ -13,13 +13,13 @@ use gpui_kit::{
     RenderImage, SharedString, Styled, Subscription, Window, div, px,
 };
 
-use crate::inputs::{CheckboxSpec, InputSpec, InputValue, RadioSpec, SliderSpec};
+use crate::inputs::{ButtonSpec, CheckboxSpec, InputSpec, InputValue, RadioSpec, SliderSpec};
 use crate::outputs::{Image as ImageData, MatrixPlot as MatrixPlotData, Output, Plot as PlotData};
 use crate::ui::audio::AudioPlayer;
 use crate::ui::image::{build_render_image, drop_images, image_element};
 use crate::ui::inputs::{
-    make_int_slider_state, make_slider_state, render_checkbox, render_int_slider_row, render_radio,
-    render_slider_row,
+    make_int_slider_state, make_slider_state, render_button, render_checkbox,
+    render_int_slider_row, render_radio, render_slider_row,
 };
 use crate::ui::line_plot::LinePlot;
 use crate::ui::matrix_plot::MatrixPlotView;
@@ -52,6 +52,14 @@ enum InputWidgetState {
     Radio {
         spec: RadioSpec,
         selected: usize,
+    },
+    Button {
+        spec: ButtonSpec,
+        /// Since when the worker runs the button's handler.
+        busy_since: Option<Instant>,
+        /// The handler's latest error, shown below the button until its next
+        /// run succeeds.
+        error: Option<String>,
     },
 }
 
@@ -124,6 +132,9 @@ pub struct AppView {
     // The value each visible input's widget last reported, so an event that
     // doesn't change the value isn't sent to the worker.
     values: HashMap<InputId, InputValue>,
+    // Slider values written by a button handler, applied on the next
+    // `render()` call (`SliderState::set_value` needs a `&mut Window`).
+    pending_slider_writes: Vec<(InputId, f32)>,
     // Images replaced by a newer result or dropped with an invisible slot,
     // queued to be freed from the sprite atlas on the next `render()` call
     // (the first place with a `&mut Window` to call `window.drop_image` with).
@@ -175,6 +186,7 @@ impl AppView {
             slots: HashMap::new(),
             widgets: HashMap::new(),
             values: HashMap::new(),
+            pending_slider_writes: Vec::new(),
             pending_image_drops: Vec::new(),
             engine_error: None,
             _subscriptions: vec![release_subscription],
@@ -186,17 +198,12 @@ impl AppView {
             WorkerMessage::Stale(nodes) => self.set_stale(&nodes, cx),
             WorkerMessage::Result(result) => self.apply_result(result, cx),
             WorkerMessage::EngineError(message) => self.engine_error = Some(message),
-            // Shown in a later change.
-            WorkerMessage::HandlerRunning(button) => {
-                let _ = button;
-            }
+            WorkerMessage::HandlerRunning(button) => self.set_handler_running(button, cx),
             WorkerMessage::HandlerDone {
                 button,
                 error,
                 written,
-            } => {
-                let _ = (button, error, written);
-            }
+            } => self.apply_handler_done(button, error, written),
         }
         cx.notify();
     }
@@ -218,13 +225,54 @@ impl AppView {
             }
         }
         if newly_busy {
-            // Redraw once the delay has passed, so the dim appears even if
-            // nothing else triggers a redraw.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(BUSY_DELAY).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+            notify_after_busy_delay(cx);
+        }
+    }
+
+    fn set_handler_running(&mut self, button: InputId, cx: &mut Context<Self>) {
+        // A button pruned while its handler runs has no widget: nothing to show.
+        if let Some(InputWidgetState::Button { busy_since, .. }) = self.widgets.get_mut(&button) {
+            *busy_since = Some(Instant::now());
+            notify_after_busy_delay(cx);
+        }
+    }
+
+    /// Ends a handler's busy state, shows its error, and moves the visible
+    /// widgets of the inputs it wrote. Invisible inputs are re-created from
+    /// their spec when shown again.
+    fn apply_handler_done(
+        &mut self,
+        button: InputId,
+        error: Option<String>,
+        written: Vec<(InputId, InputValue)>,
+    ) {
+        if let Some(InputWidgetState::Button {
+            busy_since,
+            error: shown_error,
+            ..
+        }) = self.widgets.get_mut(&button)
+        {
+            *busy_since = None;
+            *shown_error = error;
+        }
+        for (id, value) in written {
+            let Some(widget) = self.widgets.get_mut(&id) else {
+                continue;
+            };
+            // The widget now shows this value: a later identical widget event
+            // must not be sent back as a change.
+            self.values.insert(id, value);
+            match (widget, value) {
+                (InputWidgetState::Slider { .. }, InputValue::F64(v)) => {
+                    self.pending_slider_writes.push((id, v as f32))
+                }
+                (InputWidgetState::IntSlider { .. }, InputValue::I64(v)) => {
+                    self.pending_slider_writes.push((id, v as f32))
+                }
+                (InputWidgetState::Checkbox { checked, .. }, InputValue::Bool(v)) => *checked = v,
+                (InputWidgetState::Radio { selected, .. }, InputValue::Index(v)) => *selected = v,
+                _ => {}
+            }
         }
     }
 
@@ -314,8 +362,11 @@ impl AppView {
                 selected: s.index,
                 spec: s,
             },
-            // Rendered in a later change.
-            InputSpec::Button(_) => return,
+            InputSpec::Button(s) => InputWidgetState::Button {
+                spec: s,
+                busy_since: None,
+                error: None,
+            },
         };
         self.widgets.insert(id, widget);
     }
@@ -345,6 +396,10 @@ impl AppView {
                 .send(UiEvent::Change(InputChange { input: id, value }));
         }
         cx.notify();
+    }
+
+    fn on_button_clicked(&mut self, button: InputId, merge: bool) {
+        self.worker.send(UiEvent::Click { button, merge });
     }
 
     fn render_slot(
@@ -475,6 +530,26 @@ impl AppView {
                         });
                     }
                 })),
+            InputWidgetState::Button {
+                spec,
+                busy_since,
+                error,
+            } => {
+                let busy = busy_since.is_some_and(|since| since.elapsed() >= BUSY_DELAY);
+                let error_block = error.as_ref().map(|msg| error_card(msg.clone(), cx));
+                card(cx)
+                    .flex()
+                    .flex_col()
+                    .gap(CONTROL_GAP)
+                    .child(render_button(("input", index), spec, busy, {
+                        let entity = cx.entity();
+                        let merge = spec.merge_clicks;
+                        move |_, _window, cx| {
+                            entity.update(cx, |this, _| this.on_button_clicked(id, merge));
+                        }
+                    }))
+                    .children(error_block)
+            }
         }
     }
 
@@ -507,6 +582,14 @@ impl Render for AppView {
         if !self.pending_image_drops.is_empty() {
             drop_images(window, std::mem::take(&mut self.pending_image_drops));
         }
+        for (id, value) in std::mem::take(&mut self.pending_slider_writes) {
+            if let Some(
+                InputWidgetState::Slider { state, .. } | InputWidgetState::IntSlider { state, .. },
+            ) = self.widgets.get(&id)
+            {
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+        }
 
         let engine_error = self
             .engine_error
@@ -521,6 +604,16 @@ impl Render for AppView {
             .children(engine_error)
             .child(self.render_slot(self.root, Placement::Root, cx))
     }
+}
+
+/// Redraws once `BUSY_DELAY` has passed, so a busy indicator appears even if
+/// nothing else triggers a redraw.
+fn notify_after_busy_delay(cx: &mut Context<AppView>) {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(BUSY_DELAY).await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
 }
 
 /// Applies the size an element gets from its placement.

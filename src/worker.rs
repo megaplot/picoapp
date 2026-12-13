@@ -21,10 +21,6 @@ pub enum UiEvent {
     Change(InputChange),
     /// A button click. `merge` is the button's `merge_clicks`: its clicks
     /// queued in one batch run the handler once.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "sent by the button widget, added next")
-    )]
     Click {
         button: InputId,
         merge: bool,
