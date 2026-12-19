@@ -240,3 +240,15 @@ def test_cycle_in_a_new_branch_does_not_reenter_evaluating_nodes() -> None:
         b()
     assert counter.counts["a"] <= 2
     assert counter.counts["b"] <= 2
+
+
+def test_writing_an_input_inside_a_node_raises() -> None:
+    s = pa.Slider("s", 0.0, 0.5, 1.0)
+
+    @pa.memoize
+    def node() -> None:
+        s.value = 1.0
+
+    with pytest.raises(RuntimeError, match="outside of nodes"):
+        node()
+    assert s.value == 0.5

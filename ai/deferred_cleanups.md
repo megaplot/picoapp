@@ -35,13 +35,6 @@ Each entry: where, what, why it can wait, when it was noted.
 - **Why deferred**: the examples have dependency graphs a few nodes deep; no measurable cost. Fix by caching the answer per node for the current epoch (cleared when an input is written).
 - **Noted**: 2026-10-08, review of the reactive nodes branch.
 
-## Busy dims stay after an engine error
-
-- **Where**: `src/ui/app_view.rs`, `AppView::on_worker_message` (`WorkerMessage::EngineError`).
-- **What**: the worker ends the round on an `EngineError`, but the UI keeps the slots it reported stale dimmed until the next input change starts a new round.
-- **Why deferred**: an engine error is a picoapp bug, not a user-code error, so this only shows next to another bug's error card. The fix is one loop (clear `busy_since` on every slot), but testing it needs an `AppView` under `TestAppContext`, which nothing sets up yet.
-- **Noted**: 2026-10-08, review of the reactive nodes branch.
-
 ## A slider's f64 value goes through f32 in the UI
 
 - **Where**: `src/ui/inputs.rs` (gpui-kit's `SliderState` is `f32`), `src/ui/app_view.rs`, `on_input_changed`.

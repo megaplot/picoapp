@@ -4,7 +4,7 @@ use std::thread::JoinHandle;
 use futures::channel::mpsc::UnboundedSender;
 use pyo3::prelude::*;
 
-use crate::inputs::InputValue;
+use crate::inputs::{InputSpec, InputValue};
 use crate::outputs::format_traceback;
 use crate::view_tree::{InputId, NodeId, SlotContent, SlotResult, parse_slot_content};
 
@@ -15,6 +15,20 @@ pub struct InputChange {
     pub value: InputValue,
 }
 
+/// What the UI sends to the worker, in the order the user did it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UiEvent {
+    Change(InputChange),
+    /// A button click. With the button's `merge_clicks`, its clicks queued
+    /// in one batch run the handler once. `seq` is the UI's sequence
+    /// number of the click, echoed in `HandlerDone`.
+    Click {
+        button: InputId,
+        merge_clicks: bool,
+        seq: u64,
+    },
+}
+
 /// What crosses from the worker to the UI: never carries a `Py` value.
 #[derive(Debug)]
 pub enum WorkerMessage {
@@ -23,6 +37,17 @@ pub enum WorkerMessage {
     /// round.
     Stale(Vec<NodeId>),
     Result(SlotResult),
+    /// A button's handler starts running.
+    HandlerRunning(InputId),
+    /// A button's handler finished. `seq` is the click's (see
+    /// `UiEvent::Click`), `error` its formatted exception; `written` are the
+    /// values it wrote, for the UI's widgets.
+    HandlerDone {
+        button: InputId,
+        seq: u64,
+        error: Option<String>,
+        written: Vec<(InputId, InputValue)>,
+    },
     /// The engine itself raised: a picoapp bug, not an error of a user node.
     EngineError(String),
 }
@@ -33,16 +58,16 @@ pub struct WorkerHandle {
     // automatic field drop order, which only runs after `Drop::drop`
     // returns — too late, since the join inside it would block forever
     // waiting for a channel that hasn't closed yet.
-    sender: Option<mpsc::Sender<InputChange>>,
+    sender: Option<mpsc::Sender<UiEvent>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl WorkerHandle {
-    pub fn send(&self, change: InputChange) {
+    pub fn send(&self, event: UiEvent) {
         // The receiving end only goes away when the worker thread itself
-        // panicked; the change is then simply dropped.
+        // panicked; the event is then simply dropped.
         if let Some(sender) = &self.sender {
-            let _ = sender.send(change);
+            let _ = sender.send(event);
         }
     }
 }
@@ -63,7 +88,7 @@ impl Drop for WorkerHandle {
 /// round right away, without waiting for a UI change, so the window can
 /// appear before the first (possibly slow) evaluation finishes.
 pub fn spawn(engine: Py<PyAny>, to_ui: UnboundedSender<WorkerMessage>) -> WorkerHandle {
-    let (sender, receiver) = mpsc::channel::<InputChange>();
+    let (sender, receiver) = mpsc::channel::<UiEvent>();
     let thread = std::thread::Builder::new()
         .name("picoapp-worker".to_string())
         .spawn(move || worker_loop(engine, receiver, to_ui))
@@ -77,14 +102,14 @@ pub fn spawn(engine: Py<PyAny>, to_ui: UnboundedSender<WorkerMessage>) -> Worker
 
 fn worker_loop(
     engine: Py<PyAny>,
-    receiver: mpsc::Receiver<InputChange>,
+    receiver: mpsc::Receiver<UiEvent>,
     to_ui: UnboundedSender<WorkerMessage>,
 ) {
-    // The first round starts without any change.
-    let mut changes = Vec::new();
+    // The first round starts without any event.
+    let mut events = Vec::new();
     loop {
-        run_round(&engine, &receiver, &to_ui, changes);
-        // Block until the next change. The channel closes when the UI drops
+        run_round(&engine, &receiver, &to_ui, events);
+        // Block until the next event. The channel closes when the UI drops
         // its `WorkerHandle`.
         let Ok(first) = receiver.recv() else {
             break;
@@ -92,25 +117,58 @@ fn worker_loop(
         let Some(pending) = drain_pending(&receiver, vec![first]) else {
             break;
         };
-        changes = pending;
+        events = pending;
     }
     // Channel closed: drop the engine while attached so every Py handle is
     // released correctly.
     Python::attach(|_py| drop(engine));
 }
 
-/// Applies `changes`, then steps until no visible slot is stale. Changes that
-/// arrive in between are applied before the next step, which then picks the
+/// Applies `events` in order (value changes, and clicks running their
+/// handlers), then steps until no visible slot is stale. Events that arrive in
+/// between are applied before the next step, which then picks the
 /// highest-priority stale slot of the new state (re-plan instead of finishing
 /// a stale plan).
 fn run_round(
     engine: &Py<PyAny>,
-    receiver: &mpsc::Receiver<InputChange>,
+    receiver: &mpsc::Receiver<UiEvent>,
     to_ui: &UnboundedSender<WorkerMessage>,
-    mut changes: Vec<InputChange>,
+    mut events: Vec<UiEvent>,
 ) {
     loop {
-        let stale = Python::attach(|py| apply_changes(engine.bind(py), &changes));
+        for segment in segments(events) {
+            let message = match segment {
+                Segment::Changes(changes) => {
+                    match Python::attach(|py| set_values(engine.bind(py), &changes)) {
+                        Ok(()) => continue,
+                        Err(message) => WorkerMessage::EngineError(message),
+                    }
+                }
+                Segment::Click { button, seq } => {
+                    if to_ui
+                        .unbounded_send(WorkerMessage::HandlerRunning(button))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    match Python::attach(|py| click(engine.bind(py), button)) {
+                        Ok((error, written)) => WorkerMessage::HandlerDone {
+                            button,
+                            seq,
+                            error,
+                            written,
+                        },
+                        Err(message) => WorkerMessage::EngineError(message),
+                    }
+                }
+            };
+            let failed = matches!(message, WorkerMessage::EngineError(_));
+            if to_ui.unbounded_send(message).is_err() || failed {
+                return;
+            }
+        }
+
+        let stale = Python::attach(|py| stale_visible_slots(engine.bind(py)));
         let stale = match stale {
             Ok(stale) => stale,
             Err(message) => {
@@ -142,25 +200,45 @@ fn run_round(
         let Some(pending) = drain_pending(receiver, Vec::new()) else {
             return;
         };
-        changes = pending;
+        events = pending;
     }
 }
 
-/// Writes `changes` (if any) and returns the visible stale slots afterwards.
-fn apply_changes(
-    engine: &Bound<'_, PyAny>,
-    changes: &[InputChange],
-) -> Result<Vec<NodeId>, String> {
+/// Writes `changes` into the inputs.
+fn set_values(engine: &Bound<'_, PyAny>, changes: &[InputChange]) -> Result<(), String> {
+    let pairs: Vec<(u64, InputValue)> = changes
+        .iter()
+        .map(|change| (change.input.0, change.value))
+        .collect();
+    engine
+        .call_method1("set_values", (pairs,))
+        .map(|_| ())
+        .map_err(|err| format_traceback(engine.py(), &err))
+}
+
+/// The visible slots the next steps will update.
+fn stale_visible_slots(engine: &Bound<'_, PyAny>) -> Result<Vec<NodeId>, String> {
     let call = || -> PyResult<Vec<NodeId>> {
-        if !changes.is_empty() {
-            let pairs: Vec<(u64, InputValue)> = changes
-                .iter()
-                .map(|change| (change.input.0, change.value))
-                .collect();
-            engine.call_method1("set_values", (pairs,))?;
-        }
         let stale: Vec<u64> = engine.call_method0("stale_visible_slots")?.extract()?;
         Ok(stale.into_iter().map(NodeId).collect())
+    };
+    call().map_err(|err| format_traceback(engine.py(), &err))
+}
+
+/// The handler error and the written values of an `Engine.click`.
+type ClickResult = (Option<String>, Vec<(InputId, InputValue)>);
+
+/// Runs a button's handler (`Engine.click`). `Err` only if the engine itself
+/// raised; the handler's own exception is part of the result.
+fn click(engine: &Bound<'_, PyAny>, button: InputId) -> Result<ClickResult, String> {
+    let call = || -> PyResult<ClickResult> {
+        let (error, written): (Option<String>, Vec<(u64, InputSpec)>) =
+            engine.call_method1("click", (button.0,))?.extract()?;
+        let written = written
+            .into_iter()
+            .filter_map(|(id, spec)| spec.value().map(|value| (InputId(id), value)))
+            .collect();
+        Ok((error, written))
     };
     call().map_err(|err| format_traceback(engine.py(), &err))
 }
@@ -190,19 +268,69 @@ fn step(engine: &Bound<'_, PyAny>) -> Result<Option<SlotResult>, String> {
     call().map_err(|err| format_traceback(engine.py(), &err))
 }
 
-/// Collects all changes already queued behind `changes`, without blocking.
+/// Collects all events already queued behind `events`, without blocking.
 /// Returns `None` once the UI has dropped its `WorkerHandle`.
 fn drain_pending(
-    receiver: &mpsc::Receiver<InputChange>,
-    mut changes: Vec<InputChange>,
-) -> Option<Vec<InputChange>> {
+    receiver: &mpsc::Receiver<UiEvent>,
+    mut events: Vec<UiEvent>,
+) -> Option<Vec<UiEvent>> {
     loop {
         match receiver.try_recv() {
-            Ok(change) => changes.push(change),
-            Err(mpsc::TryRecvError::Empty) => return Some(coalesce(changes)),
+            Ok(event) => events.push(event),
+            Err(mpsc::TryRecvError::Empty) => return Some(events),
             Err(mpsc::TryRecvError::Disconnected) => return None,
         }
     }
+}
+
+/// A run of value changes (applied together), or one click.
+#[derive(Debug, Clone, PartialEq)]
+enum Segment {
+    Changes(Vec<InputChange>),
+    Click { button: InputId, seq: u64 },
+}
+
+/// Splits a batch of events into segments, keeping their order, so a handler
+/// sees every change the user made before clicking. Changes between two
+/// clicks are coalesced. Of a merging button's clicks, only the last one in
+/// the batch is kept, so its (idempotent) handler sees the newest values.
+fn segments(events: Vec<UiEvent>) -> Vec<Segment> {
+    let superseded = |index: usize, button: InputId| {
+        events[index + 1..]
+            .iter()
+            .any(|later| matches!(later, UiEvent::Click { button: b, .. } if *b == button))
+    };
+    let kept: Vec<UiEvent> = events
+        .iter()
+        .enumerate()
+        .filter(|(index, event)| match event {
+            UiEvent::Click {
+                button,
+                merge_clicks: true,
+                ..
+            } => !superseded(*index, *button),
+            _ => true,
+        })
+        .map(|(_, event)| *event)
+        .collect();
+
+    let mut segments = Vec::new();
+    let mut changes = Vec::new();
+    for event in kept {
+        match event {
+            UiEvent::Change(change) => changes.push(change),
+            UiEvent::Click { button, seq, .. } => {
+                if !changes.is_empty() {
+                    segments.push(Segment::Changes(coalesce(std::mem::take(&mut changes))));
+                }
+                segments.push(Segment::Click { button, seq });
+            }
+        }
+    }
+    if !changes.is_empty() {
+        segments.push(Segment::Changes(coalesce(changes)));
+    }
+    segments
 }
 
 /// Keeps the latest value per input (latest value wins, no queue), in the
@@ -232,6 +360,41 @@ mod tests {
         }
     }
 
+    fn ev_change(input: u64, value: f64) -> UiEvent {
+        UiEvent::Change(change(input, value))
+    }
+
+    fn ev_click(button: u64, merge_clicks: bool, seq: u64) -> UiEvent {
+        UiEvent::Click {
+            button: InputId(button),
+            merge_clicks,
+            seq,
+        }
+    }
+
+    fn seg_click(button: u64, seq: u64) -> Segment {
+        Segment::Click {
+            button: InputId(button),
+            seq,
+        }
+    }
+
+    /// Collects `count` messages from the worker (or fails after 5 s).
+    fn receive(
+        from_worker: &mut futures::channel::mpsc::UnboundedReceiver<WorkerMessage>,
+        count: usize,
+    ) -> Vec<String> {
+        let mut messages = Vec::new();
+        let start = std::time::Instant::now();
+        while messages.len() < count && start.elapsed() < std::time::Duration::from_secs(5) {
+            match from_worker.try_recv() {
+                Ok(message) => messages.push(format!("{message:?}")),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+        messages
+    }
+
     /// Builds an engine stand-in from Python source defining `engine`.
     fn python_engine(code: &std::ffi::CStr) -> Py<PyAny> {
         Python::initialize();
@@ -257,6 +420,133 @@ mod tests {
     fn coalesce_keeps_distinct_inputs_in_first_change_order() {
         let changes = vec![change(2, 1.0), change(1, 1.0)];
         assert_eq!(coalesce(changes), vec![change(2, 1.0), change(1, 1.0)]);
+    }
+
+    #[test]
+    fn segments_keep_changes_before_a_click() {
+        let events = vec![ev_change(1, 1.0), ev_click(9, false, 1), ev_change(1, 2.0)];
+        assert_eq!(
+            segments(events),
+            vec![
+                Segment::Changes(vec![change(1, 1.0)]),
+                seg_click(9, 1),
+                Segment::Changes(vec![change(1, 2.0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn segments_coalesce_changes_between_clicks() {
+        let events = vec![ev_change(1, 1.0), ev_change(2, 5.0), ev_change(1, 3.0)];
+        assert_eq!(
+            segments(events),
+            vec![Segment::Changes(vec![change(1, 3.0), change(2, 5.0)])]
+        );
+    }
+
+    #[test]
+    fn segments_keep_every_click_of_a_non_merging_button() {
+        let events = vec![
+            ev_click(9, false, 1),
+            ev_click(9, false, 2),
+            ev_click(9, false, 3),
+        ];
+        assert_eq!(
+            segments(events),
+            vec![seg_click(9, 1), seg_click(9, 2), seg_click(9, 3)]
+        );
+    }
+
+    #[test]
+    fn segments_keep_only_the_last_click_of_a_merging_button() {
+        let events = vec![
+            ev_click(9, true, 1),
+            ev_change(1, 1.0),
+            ev_click(8, true, 2),
+            ev_click(9, true, 3),
+        ];
+        assert_eq!(
+            segments(events),
+            vec![
+                Segment::Changes(vec![change(1, 1.0)]),
+                seg_click(8, 2),
+                seg_click(9, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn click_sends_handler_running_and_done_with_written_values() {
+        let engine = python_engine(
+            c"
+class Engine:
+    def __init__(self):
+        self.clicked = []
+    def stale_visible_slots(self):
+        return []
+    def click(self, button_id):
+        # Rust dispatches on the class name; defined here since `py.run`'s
+        # locals are not the methods' globals.
+        class Slider:
+            _name = 'offset'
+            _min = -50.0
+            _value = -5.0
+            _max = 50.0
+            _decimal_places = None
+        self.clicked.append(button_id)
+        return ('boom' if len(self.clicked) > 1 else None, [(5, Slider())])
+engine = Engine()
+",
+        );
+        let (to_ui, mut from_worker) = unbounded();
+        let worker = spawn(engine, to_ui);
+        assert_eq!(receive(&mut from_worker, 1), vec!["Stale([])"]);
+
+        worker.send(ev_click(9, false, 1));
+        worker.send(ev_click(9, false, 2));
+        // Both clicks run, whether they arrive in one batch or two; each
+        // round ends with its (empty) stale set.
+        let mut messages = Vec::new();
+        while messages.len() < 4 {
+            let [message] = <[String; 1]>::try_from(receive(&mut from_worker, 1))
+                .expect("worker sent no message within 5s");
+            if message != "Stale([])" {
+                messages.push(message);
+            }
+        }
+        drop(worker);
+        assert_eq!(
+            messages,
+            vec![
+                "HandlerRunning(InputId(9))",
+                "HandlerDone { button: InputId(9), seq: 1, error: None, written: [(InputId(5), F64(-5.0))] }",
+                "HandlerRunning(InputId(9))",
+                "HandlerDone { button: InputId(9), seq: 2, error: Some(\"boom\"), written: [(InputId(5), F64(-5.0))] }",
+            ]
+        );
+    }
+
+    #[test]
+    fn click_exception_becomes_an_engine_error() {
+        let engine = python_engine(
+            c"
+class Engine:
+    def stale_visible_slots(self):
+        return []
+    def click(self, button_id):
+        raise RuntimeError('engine bug')
+engine = Engine()
+",
+        );
+        let (to_ui, mut from_worker) = unbounded();
+        let worker = spawn(engine, to_ui);
+        assert_eq!(receive(&mut from_worker, 1), vec!["Stale([])"]);
+
+        worker.send(ev_click(9, false, 1));
+        let messages = receive(&mut from_worker, 2);
+        drop(worker);
+        assert_eq!(messages[0], "HandlerRunning(InputId(9))");
+        assert!(messages[1].contains("engine bug"), "{messages:?}");
     }
 
     #[test]

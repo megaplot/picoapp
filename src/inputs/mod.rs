@@ -3,9 +3,11 @@ use std::convert::Infallible;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+mod button;
 mod checkbox;
 mod radio;
 mod slider;
+pub use button::ButtonSpec;
 pub use checkbox::CheckboxSpec;
 pub use radio::RadioSpec;
 pub use slider::SliderSpec;
@@ -18,6 +20,7 @@ pub enum InputSpec {
     IntSlider(SliderSpec<i64>),
     Checkbox(CheckboxSpec),
     Radio(RadioSpec),
+    Button(ButtonSpec),
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for InputSpec {
@@ -32,6 +35,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for InputSpec {
             Ok(InputSpec::Checkbox(obj.extract()?))
         } else if obj.get_type().name()? == "Radio" {
             Ok(InputSpec::Radio(obj.extract()?))
+        } else if obj.get_type().name()? == "Button" {
+            Ok(InputSpec::Button(obj.extract()?))
         } else {
             return Err(PyValueError::new_err(format!(
                 "Invalid input type: {:?}",
@@ -42,13 +47,15 @@ impl<'a, 'py> FromPyObject<'a, 'py> for InputSpec {
 }
 
 impl InputSpec {
-    /// The input's current value, as the UI sends it back.
-    pub fn value(&self) -> InputValue {
+    /// The input's current value, as the UI sends it back. `None` for a
+    /// button, which has no value.
+    pub fn value(&self) -> Option<InputValue> {
         match self {
-            InputSpec::Slider(s) => InputValue::F64(s.value),
-            InputSpec::IntSlider(s) => InputValue::I64(s.value),
-            InputSpec::Checkbox(s) => InputValue::Bool(s.value),
-            InputSpec::Radio(s) => InputValue::Index(s.index),
+            InputSpec::Slider(s) => Some(InputValue::F64(s.value)),
+            InputSpec::IntSlider(s) => Some(InputValue::I64(s.value)),
+            InputSpec::Checkbox(s) => Some(InputValue::Bool(s.value)),
+            InputSpec::Radio(s) => Some(InputValue::Index(s.index)),
+            InputSpec::Button(_) => None,
         }
     }
 }

@@ -3,6 +3,7 @@ from ._memoize import CycleError as CycleError
 from ._memoize import Memoized as Memoized
 from ._memoize import memoize as memoize
 from ._types_element import Element as Element
+from ._types_inputs import Button as Button
 from ._types_inputs import Checkbox as Checkbox
 from ._types_inputs import Input as Input
 from ._types_inputs import InputBase as InputBase

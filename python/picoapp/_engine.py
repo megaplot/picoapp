@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from ._memoize import Memoized
 from ._types_element import Element
-from ._types_inputs import InputBase, _inputs_by_id
+from ._types_inputs import Button, InputBase, _inputs_by_id
 from ._types_layout import Column, Layout
 
 
@@ -70,6 +70,30 @@ class Engine:
             input = _inputs_by_id.get(input_id)
             if input is not None:
                 input._write_ui_value(raw)
+
+    def click(self, button_id: int) -> tuple[str | None, list[tuple[int, InputBase]]]:
+        """Runs the `on_click` handler of a clicked button.
+
+        Returns the handler's formatted error (or `None`) and the inputs it
+        wrote, as `(input_id, input)` pairs, so the UI can show their new
+        values. Writes made before an error are kept. Ids that no longer
+        belong to a button are ignored.
+        """
+        button = _inputs_by_id.get(button_id)
+        if not isinstance(button, Button):
+            return None, []
+        versions = {id: input._version for id, input in _inputs_by_id.items()}
+        error = None
+        try:
+            button._on_click()
+        except Exception as e:  # noqa: BLE001 (user code may raise anything)
+            error = _format_error(e, e.__traceback__)
+        written = [
+            (id, input)
+            for id, input in _inputs_by_id.items()
+            if input._version != versions.get(id, input._version)
+        ]
+        return error, written
 
     def stale_visible_slots(self) -> list[int]:
         """Ids of visible slots that the next `step`s will update."""
@@ -216,7 +240,8 @@ def _placed(content: Element) -> Iterator[InputBase | Memoized[object]]:
 
 
 def _format_error(error: Exception, tb: TracebackType | None) -> str:
-    # The first frame is `Memoized._evaluate` calling the user's function.
+    # The first frame calls the user's function: `Memoized._evaluate`, or
+    # `Engine.click` for a handler.
     frames = "".join(traceback.format_tb(tb.tb_next if tb is not None else None))
     message = "".join(traceback.format_exception_only(type(error), error)).strip()
     return f"{message}\n\n{frames}" if frames else message

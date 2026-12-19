@@ -301,3 +301,69 @@ def test_leaf_slot_can_be_an_input() -> None:
     results = drain(engine)
     assert results[-1].node_id == shown_x._id
     assert results[-1].content is x
+
+
+def test_click_runs_the_handler_and_reports_written_inputs() -> None:
+    offset = pa.Slider("offset", -50.0, 0.0, 50.0)
+    other = pa.Slider("other", 0.0, 0.5, 1.0)
+
+    def decrease() -> None:
+        offset.value -= 5
+
+    button = pa.Button("-5", on_click=decrease)
+    engine = make_engine(pa.memoize(lambda: pa.Column(offset, other, button)))
+    error, written = engine.click(button._id)
+    assert error is None
+    assert written == [(offset._id, offset)]
+    assert offset.value == -5.0
+
+
+def test_handler_write_makes_dependent_slots_stale() -> None:
+    offset = pa.Slider("offset", -50.0, 0.0, 50.0)
+    plot = pa.memoize(lambda: pa.Plot([0.0], [offset.value]))
+    button = pa.Button("-5", on_click=lambda: offset.set(offset.value - 5))
+    engine = make_engine(pa.memoize(lambda: pa.Row(pa.Column(offset, button), plot)))
+    engine.click(button._id)
+    assert engine.stale_visible_slots() == [plot._id]
+
+
+def test_click_reports_writes_made_before_an_error() -> None:
+    s = pa.Slider("s", 0.0, 0.5, 1.0)
+
+    def handler() -> None:
+        s.value = 1.0
+        raise ValueError("boom")
+
+    button = pa.Button("b", on_click=handler)
+    engine = make_engine(pa.memoize(lambda: pa.Column(s, button)))
+    error, written = engine.click(button._id)
+    assert error is not None
+    assert "ValueError: boom" in error
+    assert "in handler" in error
+    assert "in click" not in error
+    assert written == [(s._id, s)]
+
+
+def test_click_ignores_unknown_ids() -> None:
+    s = pa.Slider("s", 0.0, 0.5, 1.0)
+    engine = make_engine(pa.memoize(lambda: pa.Column(s)))
+    assert engine.click(10**9) == (None, [])
+    assert engine.click(s._id) == (None, [])
+
+
+def test_handler_can_call_memoized_nodes() -> None:
+    s = pa.Slider("s", 0.0, 0.5, 1.0)
+    node = pa.memoize(lambda: s.value * 2)
+    seen: list[float] = []
+    button = pa.Button("b", on_click=lambda: seen.append(node()))
+    engine = make_engine(pa.memoize(lambda: pa.Column(s, button)))
+    engine.click(button._id)
+    assert seen == [1.0]
+
+
+def test_duplicate_button_is_a_slot_error() -> None:
+    button = pa.Button("b", on_click=lambda: None)
+    engine = Engine(pa.memoize(lambda: pa.Column(button, button)))
+    results = drain(engine)
+    assert isinstance(results[-1].content, str)
+    assert "appears more than once" in results[-1].content
