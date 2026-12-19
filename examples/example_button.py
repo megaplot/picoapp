@@ -25,16 +25,13 @@ def reset() -> None:
     negate.value = False
 
 
-xs = np.linspace(-10.0, 10.0, 200)
-
-
 @pa.memoize
-def curve() -> list[float]:
+def plot() -> pa.Plot:
+    xs = np.linspace(-10.0, 10.0, 200)
     ys = xs**2 / 2 + offset.value
-    return list(-ys if negate.value else ys)
-
-
-plot = curve.map(lambda ys: pa.Plot(xs, ys, y_limits=(-100, 100)))
+    if negate.value:
+        ys = -ys
+    return pa.Plot(xs, ys, y_limits=(-100, 100))
 
 
 # A slow, idempotent side effect: clicks queued while it runs merge into one
@@ -42,7 +39,7 @@ plot = curve.map(lambda ys: pa.Plot(xs, ys, y_limits=(-100, 100)))
 # memoized nodes; they share the nodes' cache.
 def save() -> None:
     time.sleep(1.0)
-    np.save(Path(tempfile.gettempdir()) / "picoapp_example_button.npy", curve())
+    np.save(Path(tempfile.gettempdir()) / "picoapp_example_button.npy", plot().ys)
 
 
 def fail() -> None:
