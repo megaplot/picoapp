@@ -121,7 +121,7 @@ class Slider(Input[float]):
         if math.isnan(value):
             # NaN compares false to everything and would clamp to `max`.
             raise ValueError(f"Slider {self._name!r} value must not be nan")
-        self._write(float(_clamped(self._name, value, self._min, self._max, clamp)))
+        self._write(float(_clamped(self, value, self._min, self._max, clamp)))
 
     def _decode(self, raw: object) -> float:
         if not isinstance(raw, (int, float)):
@@ -164,7 +164,7 @@ class IntSlider(Input[int]):
             raise TypeError(
                 f"IntSlider {self._name!r} value must be an int, got {value!r}"
             )
-        self._write(_clamped(self._name, value, self._min, self._max, clamp))
+        self._write(_clamped(self, value, self._min, self._max, clamp))
 
     def _decode(self, raw: object) -> int:
         if not isinstance(raw, int):
@@ -263,15 +263,15 @@ class Button(InputBase):
     def name(self) -> str:
         return self._name
 
-    def _write_ui_value(self, raw: object) -> None:
-        raise TypeError(f"Button {self._name!r} has no value, got {raw!r}")
 
-
-def _clamped(name: str, value: T, min: T, max: T, clamp: bool) -> T:
+def _clamped(slider: Slider | IntSlider, value: T, min: T, max: T, clamp: bool) -> T:
     if min <= value <= max:  # type: ignore[operator]
         return value
     if not clamp:
-        raise ValueError(f"Slider {name!r} value {value!r} is outside [{min}, {max}]")
+        kind = type(slider).__name__
+        raise ValueError(
+            f"{kind} {slider._name!r} value {value!r} is outside [{min}, {max}]"
+        )
     return min if value < min else max  # type: ignore[operator]
 
 

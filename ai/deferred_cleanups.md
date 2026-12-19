@@ -35,37 +35,9 @@ Each entry: where, what, why it can wait, when it was noted.
 - **Why deferred**: the examples have dependency graphs a few nodes deep; no measurable cost. Fix by caching the answer per node for the current epoch (cleared when an input is written).
 - **Noted**: 2026-10-08, review of the reactive nodes branch.
 
-## Busy dims stay after an engine error
-
-- **Where**: `src/ui/app_view.rs`, `AppView::on_worker_message` (`WorkerMessage::EngineError`).
-- **What**: the worker ends the round on an `EngineError`, but the UI keeps the slots it reported stale dimmed until the next input change starts a new round.
-- **Why deferred**: an engine error is a picoapp bug, not a user-code error, so this only shows next to another bug's error card. The fix is one loop (clear `busy_since` on every slot), but testing it needs an `AppView` under `TestAppContext`, which nothing sets up yet.
-- **Noted**: 2026-10-08, review of the reactive nodes branch.
-
 ## A slider's f64 value goes through f32 in the UI
 
 - **Where**: `src/ui/inputs.rs` (gpui-kit's `SliderState` is `f32`), `src/ui/app_view.rs`, `on_input_changed`.
 - **What**: an initial value like `0.3` comes back from the widget as `0.30000001192092896`. The first slider event that doesn't move the value (e.g. a click on the thumb) therefore sends a "change" and re-runs the nodes that read it once.
 - **Why deferred**: one extra run, once per slider; values are otherwise right. A fix compares in f32 (or rounds to the slider's step) before sending.
 - **Noted**: 2026-10-08, review of the reactive nodes branch.
-
-## A button's spinner never clears after an engine error in `Engine.click`
-
-- **Where**: `src/worker.rs`, the segment loop in `run_round`.
-- **What**: if `Engine.click` itself raises (an engine bug or a written input Rust can't extract), `HandlerRunning` was already sent but no `HandlerDone` follows, so the spinner keeps spinning; the round also returns, dropping the rest of the batch until the next event.
-- **Why deferred**: only reachable via a picoapp bug, which already shows the engine error card. Fix: send `HandlerDone { error: Some(msg), written: [] }`, or clear every button's `busy_since` on `EngineError`.
-- **Noted**: 2026-12-13, review of the button branch.
-
-## Button review leftovers (naming, ordering, small surface)
-
-- **Where**: `python/picoapp/_types_inputs.py` (`_clamped`, `Button._write_ui_value`), `python/picoapp/_engine.py` (`Engine.click`), `src/worker.rs` (`UiEvent`, `WorkerMessage`), `src/ui/app_view.rs` (`prune_invisible`).
-- **What**: `_clamped`'s error says "Slider" for an `IntSlider` too; `Engine.click` returns input objects that Rust re-parses as full `InputSpec`s just for `.value()` (a raising `Radio` value `__str__` would turn a good handler run into an engine error; returning raw values would avoid it); `HandlerRunning`/`HandlerDone` sit after `EngineError` and `UiEvent::Click { merge }` names what `ButtonSpec` calls `merge_clicks`; a button hidden and re-shown while its handler runs loses its spinner; `Button._write_ui_value` overrides an unreachable path.
-- **Why deferred**: cosmetic or only reachable through unusual user code; none changes behavior a user would normally see.
-- **Noted**: 2026-12-13, review of the button branch.
-
-## CLAUDE.md names the wrong gpui-kit version
-
-- **Where**: `CLAUDE.md`, "UI stack" paragraph.
-- **What**: says `gpui-kit = "=0.6.6"`, while `Cargo.toml` pins `=0.7.0`.
-- **Why deferred**: predates the button branch; a one-word doc fix.
-- **Noted**: 2026-12-13, review of the button branch.

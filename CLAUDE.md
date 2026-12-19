@@ -106,7 +106,7 @@ Adding a new **output** type touches: `_types_outputs.py` (a class deriving `Out
 
 ## The worker thread and the UI loop
 
-No `Py` object ever reaches the UI thread. The worker parses each slot's content into a `ViewTree` (`src/view_tree.rs`: `Row`/`Column`/`Input { id, spec }`/`Output`/`Slot(NodeId)`); an `InputSpec` carries the input's current value. `InputValue` is what the UI sends back, as a `UiEvent::Change(InputChange { input, value })`; a button click is a `UiEvent::Click { button, merge }`.
+No `Py` object ever reaches the UI thread. The worker parses each slot's content into a `ViewTree` (`src/view_tree.rs`: `Row`/`Column`/`Input { id, spec }`/`Output`/`Slot(NodeId)`); an `InputSpec` carries the input's current value. `InputValue` is what the UI sends back, as a `UiEvent::Change(InputChange { input, value })`; a button click is a `UiEvent::Click { button, merge_clicks, seq }`.
 
 A single `picoapp-worker` thread (`src/worker.rs`) owns the `Engine` and is the only thread that ever calls into Python. It runs *rounds*: apply the queued events in order — runs of changes coalesced (`Engine.set_values`, latest value per input wins), each click running its handler (`Engine.click`, wrapped in `WorkerMessage::HandlerRunning`/`HandlerDone`, the latter carrying the handler's error and written values so the UI can move those widgets) so a handler sees every change made before the click; a `merge_clicks` button's clicks in one batch run once, at its last click — then send the stale visible slots (`WorkerMessage::Stale`), and if there are any, run one `Engine.step` and send its `WorkerMessage::Result`; then drain new events without blocking and repeat, so a change arriving mid-round re-plans before the next step. The first round starts without any event. A content Rust can't parse becomes `SlotContent::Error(message + traceback)` after calling `Engine.reject`; an exception from the engine itself becomes `WorkerMessage::EngineError`. Neither is ever printed to stderr (picoapp must print nothing by default, see above). Messages go to the UI over a `futures` unbounded channel.
 
@@ -118,7 +118,7 @@ Styling: `src/ui/style.rs` is the design system — the dark palette (applied to
 
 GIL handling: the worker thread acquires the GIL per engine call (`Python::attach`) and releases it in between; `run_ui` releases the GIL with `py.detach` for the whole gpui event loop, which never touches Python directly.
 
-UI stack: [gpui-kit](https://gpui-kit.com/) (`gpui-kit = "=0.6.6"`, pinned exactly — each release pins a different `gpui` snapshot) on gpui/wgpu; plots (`src/ui/line_plot.rs`, `src/ui/matrix_plot.rs`) are custom `gpui_component::plot::Plot` implementations built on `ScaleLinear`/`Line`/`PlotAxis`/`Grid`, not plotters; audio playback via `rodio`; images go through gpui's `RenderImage` (swizzled to BGRA — see `src/outputs.rs`'s `rgba_to_bgra`, called from `parse_output`).
+UI stack: [gpui-kit](https://gpui-kit.com/) (`gpui-kit = "=0.7.0"`, pinned exactly — each release pins a different `gpui` snapshot) on gpui/wgpu; plots (`src/ui/line_plot.rs`, `src/ui/matrix_plot.rs`) are custom `gpui_component::plot::Plot` implementations built on `ScaleLinear`/`Line`/`PlotAxis`/`Grid`, not plotters; audio playback via `rodio`; images go through gpui's `RenderImage` (swizzled to BGRA — see `src/outputs.rs`'s `rgba_to_bgra`, called from `parse_output`).
 
 ## Known gaps
 

@@ -55,8 +55,6 @@ enum InputWidgetState {
     },
     Button {
         spec: ButtonSpec,
-        /// Since when the worker runs the button's handler.
-        busy_since: Option<Instant>,
         /// The handler's latest error, shown below the button until its next
         /// run succeeds.
         error: Option<String>,
@@ -145,6 +143,11 @@ pub struct AppView {
     // queued to be freed from the sprite atlas on the next `render()` call
     // (the first place with a `&mut Window` to call `window.drop_image` with).
     pending_image_drops: Vec<Arc<RenderImage>>,
+    // The button whose handler the worker runs, and since when: one at a
+    // time, since the worker runs handlers in order. Kept outside the
+    // button's widget, so a button hidden and shown again while its handler
+    // runs still shows its spinner.
+    running_handler: Option<(InputId, Instant)>,
     engine_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -196,6 +199,7 @@ impl AppView {
             next_seq: 0,
             pending_slider_writes: Vec::new(),
             pending_image_drops: Vec::new(),
+            running_handler: None,
             engine_error: None,
             _subscriptions: vec![release_subscription],
         }
@@ -205,7 +209,6 @@ impl AppView {
         match message {
             WorkerMessage::Stale(nodes) => self.set_stale(&nodes, cx),
             WorkerMessage::Result(result) => self.apply_result(result, cx),
-            WorkerMessage::EngineError(message) => self.engine_error = Some(message),
             WorkerMessage::HandlerRunning(button) => self.set_handler_running(button, cx),
             WorkerMessage::HandlerDone {
                 button,
@@ -213,6 +216,7 @@ impl AppView {
                 error,
                 written,
             } => self.apply_handler_done(button, seq, error, written),
+            WorkerMessage::EngineError(message) => self.apply_engine_error(message),
         }
         cx.notify();
     }
@@ -238,12 +242,17 @@ impl AppView {
         }
     }
 
+    /// Shows the engine's error. The worker ended the round, so no slot is
+    /// updated and no handler runs until the next event.
+    fn apply_engine_error(&mut self, message: String) {
+        self.engine_error = Some(message);
+        clear_busy(&mut self.slots);
+        self.running_handler = None;
+    }
+
     fn set_handler_running(&mut self, button: InputId, cx: &mut Context<Self>) {
-        // A button pruned while its handler runs has no widget: nothing to show.
-        if let Some(InputWidgetState::Button { busy_since, .. }) = self.widgets.get_mut(&button) {
-            *busy_since = Some(Instant::now());
-            notify_after_busy_delay(cx);
-        }
+        self.running_handler = Some((button, Instant::now()));
+        notify_after_busy_delay(cx);
     }
 
     /// Ends a handler's busy state, shows its error, and moves the visible
@@ -256,13 +265,11 @@ impl AppView {
         error: Option<String>,
         written: Vec<(InputId, InputValue)>,
     ) {
+        self.running_handler = None;
         if let Some(InputWidgetState::Button {
-            busy_since,
-            error: shown_error,
-            ..
+            error: shown_error, ..
         }) = self.widgets.get_mut(&button)
         {
-            *busy_since = None;
             *shown_error = error;
         }
         for (id, value) in unchanged_since_click(written, seq, &self.last_change_seq) {
@@ -374,7 +381,6 @@ impl AppView {
             },
             InputSpec::Button(s) => InputWidgetState::Button {
                 spec: s,
-                busy_since: None,
                 error: None,
             },
         };
@@ -412,9 +418,13 @@ impl AppView {
         cx.notify();
     }
 
-    fn on_button_clicked(&mut self, button: InputId, merge: bool) {
+    fn on_button_clicked(&mut self, button: InputId, merge_clicks: bool) {
         let seq = self.take_seq();
-        self.worker.send(UiEvent::Click { button, merge, seq });
+        self.worker.send(UiEvent::Click {
+            button,
+            merge_clicks,
+            seq,
+        });
     }
 
     fn take_seq(&mut self) -> u64 {
@@ -550,12 +560,10 @@ impl AppView {
                         });
                     }
                 })),
-            InputWidgetState::Button {
-                spec,
-                busy_since,
-                error,
-            } => {
-                let busy = busy_since.is_some_and(|since| since.elapsed() >= BUSY_DELAY);
+            InputWidgetState::Button { spec, error } => {
+                let busy = self
+                    .running_handler
+                    .is_some_and(|(button, since)| button == id && since.elapsed() >= BUSY_DELAY);
                 let error_block = error.as_ref().map(|msg| error_card(msg.clone(), cx));
                 card(cx)
                     .flex()
@@ -563,9 +571,9 @@ impl AppView {
                     .gap(CONTROL_GAP)
                     .child(render_button(("input", index), spec, busy, {
                         let entity = cx.entity();
-                        let merge = spec.merge_clicks;
+                        let merge_clicks = spec.merge_clicks;
                         move |_, _window, cx| {
-                            entity.update(cx, |this, _| this.on_button_clicked(id, merge));
+                            entity.update(cx, |this, _| this.on_button_clicked(id, merge_clicks));
                         }
                     }))
                     .children(error_block)
@@ -623,6 +631,13 @@ impl Render for AppView {
             .gap(GUTTER)
             .children(engine_error)
             .child(self.render_slot(self.root, Placement::Root, cx))
+    }
+}
+
+/// Un-dims every slot: nothing is being updated anymore.
+fn clear_busy(slots: &mut HashMap<NodeId, SlotState>) {
+    for slot in slots.values_mut() {
+        slot.busy_since = None;
     }
 }
 
@@ -751,6 +766,17 @@ mod tests {
         let mut map = HashMap::from([(1, "a")]);
         assert!(prune(&mut map, &HashSet::from([1, 2])).is_empty());
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn clear_busy_undims_every_slot() {
+        let busy = || SlotState {
+            busy_since: Some(Instant::now()),
+            ..SlotState::default()
+        };
+        let mut slots = HashMap::from([(NodeId(1), busy()), (NodeId(2), busy())]);
+        clear_busy(&mut slots);
+        assert!(slots.values().all(|slot| slot.busy_since.is_none()));
     }
 
     #[test]

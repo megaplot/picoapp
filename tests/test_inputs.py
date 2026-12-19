@@ -86,6 +86,12 @@ def test_slider_set_without_clamp_raises_out_of_range() -> None:
     assert s.value == 0.0
 
 
+def test_int_slider_out_of_range_error_names_the_int_slider() -> None:
+    s = pa.IntSlider("i", 0, 1, 10)
+    with pytest.raises(ValueError, match=r"^IntSlider 'i' value 11 is outside"):
+        s.set(11, clamp=False)
+
+
 def test_slider_set_accepts_ints() -> None:
     s = pa.Slider("s", 0.0, 0.5, 10.0)
     s.value = 3

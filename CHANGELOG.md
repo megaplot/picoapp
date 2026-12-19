@@ -3,6 +3,7 @@
 ## 0.5.0
 
 - Added `pa.Button` with an `on_click` handler for side effects and for writing input values (`slider.value -= 5`, `slider.set(x, clamp=False)`); sliders clamp written values into their range, and `merge_clicks=True` runs an idempotent handler once for clicks queued while busy
+- The macOS wheels are built on GitHub's `macos-latest` runner, since the `macos-14` image they were built on was retired
 
 ## 0.4.1
 

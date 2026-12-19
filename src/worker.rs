@@ -19,12 +19,12 @@ pub struct InputChange {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiEvent {
     Change(InputChange),
-    /// A button click. `merge` is the button's `merge_clicks`: its clicks
-    /// queued in one batch run the handler once. `seq` is the UI's sequence
+    /// A button click. With the button's `merge_clicks`, its clicks queued
+    /// in one batch run the handler once. `seq` is the UI's sequence
     /// number of the click, echoed in `HandlerDone`.
     Click {
         button: InputId,
-        merge: bool,
+        merge_clicks: bool,
         seq: u64,
     },
 }
@@ -37,8 +37,6 @@ pub enum WorkerMessage {
     /// round.
     Stale(Vec<NodeId>),
     Result(SlotResult),
-    /// The engine itself raised: a picoapp bug, not an error of a user node.
-    EngineError(String),
     /// A button's handler starts running.
     HandlerRunning(InputId),
     /// A button's handler finished. `seq` is the click's (see
@@ -50,6 +48,8 @@ pub enum WorkerMessage {
         error: Option<String>,
         written: Vec<(InputId, InputValue)>,
     },
+    /// The engine itself raised: a picoapp bug, not an error of a user node.
+    EngineError(String),
 }
 
 pub struct WorkerHandle {
@@ -306,7 +306,7 @@ fn segments(events: Vec<UiEvent>) -> Vec<Segment> {
         .filter(|(index, event)| match event {
             UiEvent::Click {
                 button,
-                merge: true,
+                merge_clicks: true,
                 ..
             } => !superseded(*index, *button),
             _ => true,
@@ -364,10 +364,10 @@ mod tests {
         UiEvent::Change(change(input, value))
     }
 
-    fn ev_click(button: u64, merge: bool, seq: u64) -> UiEvent {
+    fn ev_click(button: u64, merge_clicks: bool, seq: u64) -> UiEvent {
         UiEvent::Click {
             button: InputId(button),
-            merge,
+            merge_clicks,
             seq,
         }
     }
